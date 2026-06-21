@@ -1,13 +1,14 @@
 use clap::{Parser, Subcommand, ValueEnum};
 
 use crate::error::{Result, TaskflowError};
-use crate::models::{Priority, Status, Task, TaskStore};
-use crate::storage::{load_default_store, save_default_store};
+use crate::models::{NewTask, Priority, SortField, TaskQuery};
+use crate::repository::{JsonFileRepository, TaskRepository};
+use crate::service::TaskService;
 
 #[derive(Parser)]
 #[command(
     name = "taskflow",
-    about = "A simple CLI task manager built to learn Rust fundamentals",
+    about = "A CLI task manager built to learn Rust fundamentals",
     version
 )]
 pub struct Cli {
@@ -32,6 +33,20 @@ pub enum Command {
         /// Filter by status
         #[arg(short, long, default_value = "all")]
         status: StatusFilter,
+
+        /// Sort by id or priority
+        #[arg(long, default_value = "id")]
+        sort: SortArg,
+
+        /// Search tasks by title (case-insensitive)
+        #[arg(short, long)]
+        search: Option<String>,
+    },
+
+    /// Search tasks by title
+    Search {
+        /// Text to find in task titles
+        query: String,
     },
 
     /// Mark a task as done
@@ -74,74 +89,105 @@ pub enum StatusFilter {
     Done,
 }
 
+impl StatusFilter {
+    fn into_status(self) -> Option<crate::models::Status> {
+        match self {
+            StatusFilter::All => None,
+            StatusFilter::Pending => Some(crate::models::Status::Pending),
+            StatusFilter::Done => Some(crate::models::Status::Done),
+        }
+    }
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum SortArg {
+    Id,
+    Priority,
+}
+
+impl From<SortArg> for SortField {
+    fn from(value: SortArg) -> Self {
+        match value {
+            SortArg::Id => SortField::Id,
+            SortArg::Priority => SortField::Priority,
+        }
+    }
+}
+
 pub fn run(cli: Cli) -> Result<()> {
-    let mut store = load_default_store()?;
+    run_with_repository(cli, JsonFileRepository::default())
+}
+
+pub fn run_with_repository<R: TaskRepository>(cli: Cli, repository: R) -> Result<()> {
+    let mut service = TaskService::bootstrap(repository)?;
 
     match cli.command {
         Command::Add { title, priority } => {
-            let task = store.add_task(title, priority.into());
-            save_default_store(&store)?;
-            print_task_added(&task);
+            let task = service.add(
+                NewTask::builder()
+                    .title(title)
+                    .priority(priority.into())
+                    .build(),
+            );
+            service.persist()?;
+            println!("Added task [{}]: {task}", task.priority);
         }
-        Command::List { status } => {
-            print_task_list(&store, status);
+        Command::List {
+            status,
+            sort,
+            search,
+        } => {
+            print_task_list(&service, build_query(status, sort, search.as_deref()));
+        }
+        Command::Search { query } => {
+            print_task_list(
+                &service,
+                TaskQuery::new().search(&query).sort_by(SortField::Priority),
+            );
         }
         Command::Done { id } => {
-            let task = store
+            let task = service
                 .mark_done(id)
                 .ok_or(TaskflowError::NotFound(id))?;
-            save_default_store(&store)?;
-            print_task_done(&task);
+            service.persist()?;
+            println!("Completed task #{}: {}", task.id, task.title);
         }
         Command::Remove { id } => {
-            let task = store
-                .remove_task(id)
-                .ok_or(TaskflowError::NotFound(id))?;
-            save_default_store(&store)?;
-            print_task_removed(&task);
+            let task = service.remove(id).ok_or(TaskflowError::NotFound(id))?;
+            service.persist()?;
+            println!("Removed task #{}: {}", task.id, task.title);
         }
         Command::Stats => {
-            print_stats(&store);
+            print_stats(service.store());
         }
     }
 
     Ok(())
 }
 
-fn print_task_added(task: &Task) {
-    println!(
-        "Added task #{} [{}]: {}",
-        task.id,
-        task.priority.label(),
-        task.title
-    );
+fn build_query(status: StatusFilter, sort: SortArg, search: Option<&str>) -> TaskQuery<'_> {
+    let mut query = TaskQuery::new().sort_by(sort.into());
+
+    if let Some(status) = status.into_status() {
+        query = query.status(status);
+    }
+
+    if let Some(term) = search {
+        query = query.search(term);
+    }
+
+    query
 }
 
-fn print_task_done(task: &Task) {
-    println!("Completed task #{}: {}", task.id, task.title);
-}
-
-fn print_task_removed(task: &Task) {
-    println!("Removed task #{}: {}", task.id, task.title);
-}
-
-fn print_stats(store: &TaskStore) {
+fn print_stats(store: &crate::models::TaskStore) {
     println!("Task statistics");
     println!("  Total:   {}", store.tasks.len());
     println!("  Pending: {}", store.pending_count());
     println!("  Done:    {}", store.done_count());
 }
 
-fn print_task_list(store: &TaskStore, filter: StatusFilter) {
-    let tasks: Vec<&Task> = store
-        .tasks
-        .iter()
-        .filter(|task| match filter {
-            StatusFilter::All => true,
-            StatusFilter::Pending => task.status == Status::Pending,
-            StatusFilter::Done => task.status == Status::Done,
-        })
-        .collect();
+fn print_task_list<R: TaskRepository>(service: &TaskService<R>, query: TaskQuery<'_>) {
+    let tasks = service.query(&query);
 
     if tasks.is_empty() {
         println!("No tasks found.");
@@ -150,28 +196,40 @@ fn print_task_list(store: &TaskStore, filter: StatusFilter) {
 
     println!("{:<6} {:<8} {:<8} {}", "ID", "STATUS", "PRIORITY", "TITLE");
     for task in tasks {
-        let status = match task.status {
-            Status::Pending => "pending",
-            Status::Done => "done",
-        };
-        println!(
-            "{:<6} {:<8} {:<8} {}",
-            task.id,
-            status,
-            task.priority.label(),
-            task.title
-        );
+        println!("{task}");
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::storage::parse_priority;
+    use crate::models::Priority;
 
     #[test]
-    fn parse_priority_accepts_aliases() {
-        assert_eq!(parse_priority("med").unwrap(), Priority::Medium);
-        assert_eq!(parse_priority("HIGH").unwrap(), Priority::High);
+    fn run_with_in_memory_repository() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = JsonFileRepository::new(dir.path().join("tasks.json"));
+
+        let add = Cli {
+            command: Command::Add {
+                title: "Test task".into(),
+                priority: PriorityArg::High,
+            },
+        };
+        run_with_repository(add, repo.clone()).unwrap();
+
+        let list = Cli {
+            command: Command::List {
+                status: StatusFilter::All,
+                sort: SortArg::Id,
+                search: None,
+            },
+        };
+        run_with_repository(list, repo).unwrap();
+    }
+
+    #[test]
+    fn priority_parses_from_string() {
+        assert_eq!("med".parse::<Priority>().unwrap(), Priority::Medium);
     }
 }

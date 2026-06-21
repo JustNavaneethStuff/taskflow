@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::error::{Result, TaskflowError};
+use crate::error::Result;
 use crate::models::TaskStore;
 
 const DATA_FILE: &str = "tasks.json";
@@ -46,17 +46,6 @@ pub fn load_default_store() -> Result<TaskStore> {
 
 pub fn save_default_store(store: &TaskStore) -> Result<()> {
     save_store(&data_path(), store)
-}
-
-pub fn parse_priority(value: &str) -> Result<crate::models::Priority> {
-    match value.to_lowercase().as_str() {
-        "low" => Ok(crate::models::Priority::Low),
-        "medium" | "med" => Ok(crate::models::Priority::Medium),
-        "high" => Ok(crate::models::Priority::High),
-        other => Err(TaskflowError::InvalidInput(format!(
-            "unknown priority '{other}'. Use low, medium, or high."
-        ))),
-    }
 }
 
 #[cfg(test)]

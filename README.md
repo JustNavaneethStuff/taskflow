@@ -4,16 +4,16 @@ A command-line task manager — my first Rust project. Built to learn the langua
 
 ## Why this project?
 
-Rust is popular in systems programming, backend services, CLI tools, and anywhere performance and safety matter. This project is intentionally small, but it touches the concepts interviewers and recruiters look for in early Rust experience:
+Rust is popular in systems programming, backend services, CLI tools, and anywhere performance and safety matter. This project starts with basics and layers in intermediate patterns recruiters recognize:
 
 - **Ownership & borrowing** — passing `&Task` vs `&mut TaskStore`
 - **Structs & enums** — modeling domain data with `Task`, `Priority`, `Status`
-- **Pattern matching** — `match` on commands and filter states
-- **`Result` & `Option`** — explicit error handling instead of exceptions
-- **Traits** — `Serialize`/`Deserialize`, `Default`, `From`
-- **Modules** — separating CLI, models, storage, and errors
-- **Tests** — unit tests alongside the code
-- **Ecosystem crates** — `clap`, `serde`, `thiserror` (industry-standard choices)
+- **Traits** — custom `TaskRepository`, plus std traits: `Display`, `FromStr`, `Ord`
+- **Generics** — `TaskService<R: TaskRepository>` decouples logic from storage
+- **Builder pattern** — `NewTask::builder().title(...).priority(...).build()`
+- **Iterator pipelines** — `filter` → `collect` → `sort_by` in `TaskStore::query`
+- **Integration tests** — full CLI workflows in `tests/workflow.rs`
+- **Ecosystem crates** — `clap`, `serde`, `thiserror`
 
 ## Quick start
 
@@ -34,33 +34,27 @@ cargo --version
 
 ### Build & run
 
-On Windows, Rust needs the MSVC linker. Open a **Developer Command Prompt** or use the included helper script:
+On Windows, Rust needs the MSVC linker. Use the included helper script:
 
 ```powershell
 cd RustProject1
 .\cargo.bat test
-.\cargo.bat run -- add "Learn Rust ownership" --priority high
-.\cargo.bat run -- list
+.\cargo.bat run -- add "Learn Rust traits" --priority high
+.\cargo.bat run -- list --sort priority
+.\cargo.bat run -- search "traits"
 .\cargo.bat run -- done 1
 .\cargo.bat run -- stats
 ```
 
-If `cargo build` fails with `cannot open file 'msvcrt.lib'`, install [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with the **"Desktop development with C++"** workload, then use `cargo.bat` or a Developer Command Prompt.
-
-On macOS/Linux, plain `cargo` works:
-
-```bash
-cargo build
-cargo test
-cargo run -- add "Learn Rust ownership" --priority high
-```
+If `cargo build` fails with `cannot open file 'msvcrt.lib'`, install [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with the **"Desktop development with C++"** workload.
 
 ## Commands
 
 | Command | Example | Description |
 |---------|---------|-------------|
 | `add` | `taskflow add "Buy groceries" -p low` | Create a new task |
-| `list` | `taskflow list --status pending` | Show tasks (all, pending, or done) |
+| `list` | `taskflow list --status pending --sort priority` | Show tasks with filters and sorting |
+| `search` | `taskflow search "rust"` | Find tasks by title (case-insensitive) |
 | `done` | `taskflow done 2` | Mark a task complete |
 | `remove` | `taskflow remove 3` | Delete a task |
 | `stats` | `taskflow stats` | Show totals |
@@ -69,47 +63,66 @@ cargo run -- add "Learn Rust ownership" --priority high
 
 ```
 src/
-├── main.rs      # Entry point — parses CLI args and delegates to the library
-├── lib.rs       # Module root (enables testing without running the binary)
-├── cli.rs       # clap argument parsing and user-facing output
-├── models.rs    # Task, Priority, Status, TaskStore business logic
-├── storage.rs   # JSON file persistence
-└── error.rs     # Custom error types with thiserror
+├── main.rs        # Entry point
+├── lib.rs         # Module root
+├── cli.rs         # CLI parsing and output (uses Display trait)
+├── models.rs      # Domain types, builder, query pipeline
+├── service.rs     # Generic TaskService<R: TaskRepository>
+├── repository.rs  # TaskRepository trait + JsonFileRepository
+├── storage.rs     # Low-level JSON file I/O
+└── error.rs       # Custom error types
+
+tests/
+└── workflow.rs    # Integration tests (full CLI lifecycle)
 ```
 
 ## Rust concepts map
 
-Read the source in this order if you're learning:
+Read the source in this order:
 
-1. **`models.rs`** — Start here. Plain structs and methods. No I/O, no CLI noise.
-2. **`error.rs`** — How Rust represents failures with `enum` + `thiserror`.
-3. **`storage.rs`** — File I/O, `?` operator for error propagation, serde.
-4. **`cli.rs`** — Wiring it together; see how `&mut store` lets you modify in place.
-5. **`main.rs`** — Thin entry point; the pattern used in real Rust binaries.
+1. **`models.rs`** — `Display`, `FromStr`, `Ord`, builder pattern, iterator queries
+2. **`repository.rs`** — defining your own trait; abstraction over storage
+3. **`service.rs`** — generics with trait bounds (`TaskService<R: TaskRepository>`)
+4. **`cli.rs`** — dependency injection via `run_with_repository` (testable CLI)
+5. **`tests/workflow.rs`** — integration testing without mocking frameworks
 
 ### Key snippets to study
 
-**Borrowing a reference instead of cloning:**
+**Custom trait for swappable storage:**
 
 ```rust
-fn print_task_added(task: &Task) { ... }
+pub trait TaskRepository {
+    fn load(&self) -> Result<TaskStore>;
+    fn save(&self, store: &TaskStore) -> Result<()>;
+}
 ```
 
-**Why `add_task` returns an owned `Task` (not `&Task`):**
-
-Rust's borrow checker prevents using `store` mutably and immutably at the same time. Returning a reference from `add_task` would block `save_default_store(&store)` until that reference goes out of scope. Returning an owned copy avoids the conflict — a classic beginner lesson!
-
-**`Option` for "maybe found":**
+**Generic service layer:**
 
 ```rust
-pub fn mark_done(&mut self, id: u32) -> Option<&Task>
+pub struct TaskService<R: TaskRepository> {
+    repository: R,
+    store: TaskStore,
+}
 ```
 
-**`Result` with the `?` operator:**
+**Iterator pipeline with sorting:**
 
 ```rust
-let contents = fs::read_to_string(path)?;
-let store = serde_json::from_str(&contents)?;
+let mut tasks: Vec<&Task> = self.tasks.iter()
+    .filter(|task| query.status.is_none_or(|s| task.status == s))
+    .filter(|task| /* search match */)
+    .collect();
+tasks.sort_by(|a, b| b.priority.cmp(&a.priority));
+```
+
+**Builder pattern:**
+
+```rust
+NewTask::builder()
+    .title("Learn generics")
+    .priority(Priority::High)
+    .build()
 ```
 
 ## Data storage
@@ -122,20 +135,17 @@ Tasks are saved as JSON to:
 ## Running tests
 
 ```powershell
-cargo test
+.\cargo.bat test
 ```
 
-Tests live next to the code they verify (`#[cfg(test)]` modules). This is idiomatic Rust — no separate `tests/` folder needed for unit tests.
+14 tests: 12 unit tests (inline with source) + 2 integration tests.
 
 ## Ideas for project #2
 
-Once you're comfortable here, good next steps:
-
+- Add a `SqliteRepository` implementing `TaskRepository`
 - Add due dates (`chrono` crate)
-- Add tags or categories
-- Build a simple TUI with `ratatui`
+- Build a TUI with `ratatui`
 - Expose tasks over HTTP with `axum`
-- Replace JSON with `sqlite` via `rusqlite`
 
 ## License
 
